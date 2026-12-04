@@ -201,7 +201,8 @@ const LEGACY_MUSCLE_MAP = {
   "Beine":"legs", "Bauch":"abs", "Ganzkörper":"fullbody", "Cardio":"cardio", "Sonstiges":"other"
 };
 
-const CURRENT_PLAN_SCHEMA_VERSION = 6;
+const CURRENT_PLAN_SCHEMA_VERSION = 7;
+const WARMUP_SET_REST_SECONDS = 60; // nach einem Aufwaermsatz bis zum ersten richtigen Satz
 const DEFAULT_GROUP_SWITCH_SECONDS = 10;
 const DEFAULT_STRENGTH_REST_SECONDS = 120; // Studien sprechen fuer Kraft und Muskelaufbau eher fuer Pausen ab 2 Minuten
 const DEFAULT_WARMUP_SECONDS = 60;
@@ -230,7 +231,9 @@ const DEFAULT_PLAN = {
   strengthRestSeconds: DEFAULT_STRENGTH_REST_SECONDS,
   soundOn: true,
   days: [],
-  myExercises: []
+  myExercises: [],
+  notes: '',        // Hinweise zum ganzen Plan (Ziel, Ablauf, Steigerung)
+  lightWeek: false  // leichte Woche: hoechstens 2 Saetze pro Uebung im Krafttraining
 };
 
 const state = {
@@ -322,6 +325,12 @@ function migratePlan(plan){
       });
     });
     version = 6;
+  }
+  if(version < 7){
+    // Neu: Plan-Hinweise und leichte Woche. Uebungen und Tage bekommen ihre neuen Felder erst, wenn sie genutzt werden.
+    if(plan.notes === undefined) plan.notes = '';
+    if(plan.lightWeek === undefined) plan.lightWeek = false;
+    version = 7;
   }
   plan.schemaVersion = CURRENT_PLAN_SCHEMA_VERSION;
   return plan;
@@ -822,7 +831,7 @@ function buildSteps(day){
 function dayTotalSeconds(day){
   if(dayType(day) === 'strength'){
     // Nur eine Schaetzung: rund 40 Sekunden pro Satz plus Pause.
-    return strengthQueue(day).reduce((a, x) => a + 40 + effectiveSetPause(x.ex, day), 0);
+    return strengthQueue(day).reduce((a, x) => a + 40 + (x.warm ? WARMUP_SET_REST_SECONDS : x.set === x.rounds && x.exIdx === x.block[x.block.length - 1] ? effectivePauseAfter(x.ex, day) : effectiveSetPause(x.ex, day)), 0);
   }
   return buildSteps(day).reduce((a,s) => a + s.seconds, 0);
 }
@@ -910,8 +919,9 @@ function defaultSetPause(ex, day){
 function effectiveSetPause(ex, day){
   return (ex.setPauseOverride != null) ? ex.setPauseOverride : defaultSetPause(ex, day);
 }
+// Im Krafttraining gilt nach dem letzten Satz eines Blocks die eigene Pause bis zum naechsten Block, sonst die Satzpause.
 function effectivePauseAfter(ex, day){
-  if(dayType(day) === 'strength') return effectiveSetPause(ex, day);
+  if(dayType(day) === 'strength') return ex.pauseAfterOverride != null ? ex.pauseAfterOverride : effectiveSetPause(ex, day);
   return (ex.pauseAfterOverride != null) ? ex.pauseAfterOverride : state.plan.pauseSeconds;
 }
 
@@ -928,8 +938,11 @@ function upsertMyExercise(plan, ex){
   if(ex.reps != null) Object.assign(my, { reps: ex.reps, weight: ex.weight || 0, unit: ex.unit || 'reps' });
   if(ex.setPlan) my.setPlan = ex.setPlan.map(p => ({ r: p.r, w: p.w || 0 }));
   else delete my.setPlan;
+  STRENGTH_EXTRAS.forEach(k => { if(ex[k] != null) my[k] = ex[k]; });
   return my;
 }
+// Was eine Kraftuebung ausser Saetzen, Wiederholungen und Gewicht mitbringt - wird mit der Uebung gemerkt.
+const STRENGTH_EXTRAS = ['repsMax', 'max', 'perSide', 'extraWeight', 'warmupSet', 'note'];
 function rememberExercise(ex){ return upsertMyExercise(state.plan, ex); }
 function findMyExercise(name){
   const key = myKey(name);
@@ -998,7 +1011,8 @@ const ICONS = {
   trash:'<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', up:'<path d="M6 15l6-6 6 6"/>', down:'<path d="M6 9l6 6 6-6"/>',
   clock:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>', more:`<circle cx="5" cy="12" r="1.8" ${ICON_FILL}/><circle cx="12" cy="12" r="1.8" ${ICON_FILL}/><circle cx="19" cy="12" r="1.8" ${ICON_FILL}/>`,
   spark:'<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>',
-  sound:'<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/>', link:'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>', logout:'<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>', search:'<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/>', flag:'<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>'
+  sound:'<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/>', link:'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>', logout:'<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>', search:'<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/>', flag:'<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
+  note:'<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8.5h8M8 12.5h8M8 16.5h5"/>'
 };
 function icon(name, size){
   const s = size || 22;
@@ -1019,6 +1033,7 @@ const ui = {
   importEmptyDayId: null, // leerer Tag, aus dem heraus importiert wird
   importConfirmReplace: false,
   confirmDeleteDay: false,
+  notesEdit: false,    // Plan-Hinweise im Sheet "Plan & Woche" werden bearbeitet
   setupOpen: 0,
   finished: null,      // { summary, day } nach einem Training
   pwOpen: false
@@ -1069,10 +1084,9 @@ function doseLabel(ex, day){
     if(ex.setPlan && ex.setPlan.length){
       const rs = ex.setPlan.map(p => p.r), ws = ex.setPlan.map(p => p.w || 0);
       const range = a => Math.min(...a) === Math.max(...a) ? `${a[0]}` : `${Math.min(...a)}–${Math.max(...a)}`;
-      return `${ex.sets} × ${range(rs)}${ex.unit === 'seconds' ? ' s' : ''}${Math.max(...ws) > 0 ? ' · ' + range(ws).replace(/\./g, currentLanguage === 'en' ? '.' : ',') + ' kg' : ''}`;
+      return `${ex.sets} × ${range(rs)}${ex.unit === 'seconds' ? ' s' : ''}${Math.max(...ws) > 0 ? ' · ' + (ex.extraWeight ? '+' : '') + range(ws).replace(/\./g, currentLanguage === 'en' ? '.' : ',') + ' kg' : ''}`;
     }
-    const amount = ex.unit === 'seconds' ? `${ex.reps} s` : `${ex.reps}`;
-    return `${ex.sets} × ${amount}${ex.weight > 0 ? ' · ' + fmtKg(ex.weight) : ''}`;
+    return `${ex.sets} × ${repsGoal(ex)}${ex.perSide ? ' ' + t('strength.perSideShort') : ''}${ex.weight > 0 ? ' · ' + weightLabel(ex.weight, ex) : ''}`;
   }
   if(ex.sets > 1) return `${ex.sets} × ${ex.seconds} s`;
   return ex.seconds >= 60 ? formatClock(ex.seconds) + ' ' + t('common.minutesSuffix') : `${ex.seconds} s`;
@@ -1166,7 +1180,9 @@ function vTrain(){
   const total = dayTotalSeconds(d);
   const resume = srSaved();
   return `
-  <header class="head"><h1 class="display">${esc(t('train.title'))}</h1></header>
+  <header class="head"><h1 class="display">${esc(t('train.title'))}</h1>
+    <button class="icon-btn" data-act="openPlanSheet" aria-label="${esc(t('plan.title'))}" title="${esc(t('plan.title'))}">${icon('note', 21)}</button></header>
+  ${vRecentStrip(d)}
   <div class="days" role="tablist" aria-label="${esc(t('train.daysLabel'))}">
     ${days.map(x => `
       <button class="day-chip ${x.id === d.id ? 'on' : ''}" role="tab" aria-selected="${x.id === d.id}" data-act="pickDay" data-arg="${x.id}">
@@ -1188,19 +1204,48 @@ function vTrain(){
         <p>${esc(t('onboarding.introText'))}</p>
         <div class="row-btns"><button class="btn btn-small btn-ghost" data-act="dismissIntro">${esc(t('onboarding.introSkip'))}</button><button class="btn btn-small btn-primary" data-act="openSetup">${esc(t('onboarding.introStart'))}</button></div>
       </div>` : ''}
+    ${state.plan.lightWeek && dayType(d) === 'strength' ? `
+      <div class="hint-card">
+        <b>${esc(t('plan.lightWeekOnTitle'))}</b>
+        <p>${esc(t('plan.lightWeekOnText', {n: LIGHT_WEEK_SETS}))}</p>
+        <div class="row-btns"><button class="btn btn-small btn-ghost" data-act="toggleLightWeek">${esc(t('plan.lightWeekEnd'))}</button></div>
+      </div>` : ''}
     <div class="summary">
       <span><b>${d.exercises.length}</b> ${esc(t('train.exercises'))}</span>
       <span><b>${daySets(d)}</b> ${esc(t('train.sets'))}</span>
       <span>${esc(t('train.lastDone'))} <b>${esc(relDay(lastDoneDate(d)))}</b></span>
       <button class="icon-btn small" data-act="openDaySheet" aria-label="${esc(t('train.dayOptions'))}">${icon('more', 20)}</button>
     </div>
+    ${d.note ? `<div class="day-note">${esc(d.note)}</div>` : ''}
     ${d.exercises.length ? `<div class="cap">${esc(t('train.flowHint'))}</div>${vTrack(d, null)}` : `<div class="muted pad">${esc(t('day.noExercisesYet'))}</div>`}
     <button class="add-btn" data-act="openLibrary">${icon('plus', 18)} ${esc(t('train.addExercise'))}</button>
   </div>
   <div class="startbar">
-    <button class="btn btn-primary btn-start" data-act="start" ${d.exercises.length ? '' : 'disabled'}>${icon('play', 22)} ${esc(t('train.start', {name: d.name}))} <small>· ${dayType(d) === 'strength' ? '~' : ''}${esc(minutesLabel(total))}</small></button>
+    <button class="btn btn-primary btn-start" data-act="start" ${d.exercises.length ? '' : 'disabled'}>${icon('play', 22)} ${esc(t('train.start', {name: dayShort(d)}))} <small>· ${dayType(d) === 'strength' ? '~' : ''}${esc(minutesLabel(total))}</small></button>
   </div>`;
 }
+
+/* Die letzten Tage als Leiste ueber den Trainingstagen: was an jedem Tag trainiert wurde (aus dem Verlauf), heute rechts.
+   Kein Wochenplan - trainiert wird, wann es passt, dran ist der Tag nach dem zuletzt trainierten. */
+const RECENT_DAYS = 5;
+function vRecentStrip(active){
+  if(historySessions === null) return '';
+  const done = completedSessions();
+  const cells = [];
+  for(let k = RECENT_DAYS - 1; k >= 0; k--){
+    const from = new Date(); from.setHours(0,0,0,0); from.setDate(from.getDate() - k);
+    const to = new Date(from); to.setDate(to.getDate() + 1);
+    const that = done.filter(s => sessionDate(s) >= from && sessionDate(s) < to).reverse();   // in der Reihenfolge des Tages
+    const day = that.length ? state.plan.days.find(d => d.name === that[0].dayName) : null;
+    const names = that.map(s => s.dayName || '');
+    const label = from.toLocaleDateString(currentLanguage, {weekday: 'long'}) + ': ' + (names.length ? names.join(', ') : t('recent.none'));
+    cells.push(`<button class="wday ${k === 0 ? 'today' : ''} ${that.length ? '' : 'rest'} ${day && active && day.id === active.id ? 'on' : ''}" ${day ? `data-act="pickDay" data-arg="${day.id}"` : 'tabindex="-1"'} aria-label="${esc(label)}">
+      <span>${esc(k === 0 ? t('rel.today') : from.toLocaleDateString(currentLanguage, {weekday: 'short'}))}</span><b>${esc(that.length ? dayShort(that[0].dayName) + (that.length > 1 ? ` +${that.length - 1}` : '') : '–')}</b></button>`);
+  }
+  return `<div class="week-strip" aria-label="${esc(t('recent.label', {n: RECENT_DAYS}))}">${cells.join('')}</div>`;
+}
+// Kurzname eines Tages fuer die Leiste: "Tag A – Brust, Ruecken" wird zu "Tag A".
+function dayShort(day){ return String((typeof day === 'string' ? day : day.name) || t('main.newDayName')).split(/\s+[–—-]\s+|:|,|\(/)[0].trim().slice(0, 12); }
 
 /* Kompakte Spur: eine Zeile pro Uebung, dazwischen die Pause. Gruppen stehen in einem gemeinsamen Rahmen.
    pos (nur im Abschluss-Bildschirm) = { exIdx, all } markiert, was erledigt ist. */
@@ -1224,7 +1269,8 @@ function vTrack(d, pos){
         <span class="node">${st === 'done' ? icon('check', 13) : g.inGroup ? g.letter + g.pos : i + 1}</span>
         <span class="ex-main">
           <span class="ex-name">${esc(ex.name || t('exercise.namePlaceholder'))}</span>
-          <span class="ex-sub"><i style="background:${muscleColor(ex.muscle)}"></i>${esc(t('muscle.' + ex.muscle))}${pauseTxt ? ' · ' + esc(pauseTxt) : ''}</span>
+          <span class="ex-sub"><i style="background:${muscleColor(ex.muscle)}"></i>${esc(t('muscle.' + ex.muscle))}${pauseTxt ? ' · ' + esc(pauseTxt) : ''}${strength && ex.warmupSet ? ' · ' + esc(t('strength.withWarmup')) : ''}</span>
+          ${ex.note && !live ? `<span class="ex-note">${esc(ex.note)}</span>` : ''}
         </span>
         <span class="ex-dose">${esc(g.inGroup && !strength ? ex.seconds + ' s' : doseLabel(ex, d))}</span>
       </button>
@@ -1315,6 +1361,7 @@ function vProfile(){
       <li class="list-row"><div class="grow"><b>${esc(t('profile.strengthRest'))}</b><small>${esc(t('profile.strengthRestHint'))}</small></div>${vStepper('globalStrengthRest', state.plan.strengthRestSeconds, ' s')}</li>
       <li class="list-row"><div class="grow"><b>${esc(t('main.soundLabel'))}</b><small>${esc(t('profile.soundHint'))}</small></div>
         <button class="switch ${state.plan.soundOn ? 'on' : ''}" role="switch" aria-checked="${!!state.plan.soundOn}" data-act="toggleSound" aria-label="${esc(t('main.soundLabel'))}"></button></li>
+      <li><button class="list-row" data-act="openPlanSheet"><div class="grow"><b>${esc(t('plan.title'))}</b><small>${esc(t('plan.profileHint'))}</small></div>${icon('next', 18)}</button></li>
       <li><button class="list-row" data-act="openExport"><div class="grow"><b>${esc(t('export.title'))}</b><small>${esc(t('export.hint'))}</small></div>${icon('next', 18)}</button></li>
       <li><button class="list-row" data-act="openImport"><div class="grow"><b>${esc(t('import.title'))}</b><small>${esc(t('import.hint'))}</small></div>${icon('next', 18)}</button></li>
       <li><button class="list-row" data-act="openSetup"><div class="grow"><b>${esc(t('onboarding.editLink'))}</b><small>${esc(t('profile.setupHint'))}</small></div>${icon('next', 18)}</button></li>
@@ -1681,17 +1728,19 @@ function vSheet(){
     const suggestion = strength ? strengthSuggestion(ex) : null;
     if(strength) syncSetPlan(ex);
     const perSet = strength && !!ex.setPlan;
+    const goalMode = ex.max ? 'max' : ex.repsMax > ex.reps ? 'range' : 'fixed';
+    const toggle = (field, label) => `<button class="chip small ${ex[field] ? 'on' : ''}" data-act="exToggle" data-arg="${field}" aria-pressed="${!!ex[field]}">${ex[field] ? icon('check', 14) + ' ' : ''}${esc(label)}</button>`;
     return wrap(`
       <div class="cap">${esc(t('ex.position', {n: i + 1, total: d.exercises.length}))}${g.inGroup ? ' · ' + esc(t('group.member', {tag: g.letter + g.pos})) : ''}</div>
       <input class="name-input" type="text" id="exName" data-input="exName" placeholder="${esc(t('exercise.namePlaceholder'))}" value="${esc(ex.name)}">
       <div class="chips scroll-x">${MUSCLE_GROUP_IDS.map(m => `<button class="chip ${ex.muscle === m ? 'on' : ''}" data-act="exMuscle" data-arg="${m}"><i class="dot" style="background:${muscleColor(m)}"></i>${esc(t('muscle.' + m))}</button>`).join('')}</div>
-      <div class="big-steppers ${strength && !perSet ? 'three' : ''} ${perSet ? 'one' : ''}">
+      <div class="big-steppers ${strength && !perSet && goalMode !== 'max' ? 'three' : ''} ${perSet ? 'one' : ''}">
         <div class="bs"><span class="cap">${esc(setsCaption)}</span><output>${ex.sets}</output>
           <div class="bs-btns"><button data-act="exSets" data-arg="-1" aria-label="${esc(t('common.less'))}">${icon('minus')}</button><button data-act="exSets" data-arg="1" aria-label="${esc(t('common.more'))}">${icon('plus')}</button></div></div>
         ${perSet ? '' : strength ? `
-        <div class="bs"><span class="cap">${esc(strengthUnit(ex))}</span><output>${ex.reps}</output>
-          <div class="bs-btns"><button data-act="exReps" data-arg="-1" aria-label="${esc(t('common.less'))}">${icon('minus')}</button><button data-act="exReps" data-arg="1" aria-label="${esc(t('common.more'))}">${icon('plus')}</button></div></div>
-        <div class="bs"><span class="cap">${esc(t('strength.weight'))}</span><input class="bs-input" type="text" inputmode="decimal" id="exWeight" data-input="exWeight" value="${esc(String(ex.weight || 0).replace('.', currentLanguage === 'en' ? '.' : ','))}" aria-label="${esc(t('strength.weight'))}">
+        ${goalMode === 'max' ? '' : `<div class="bs"><span class="cap">${esc(goalMode === 'range' ? t('strength.repsFrom') : strengthUnit(ex))}</span><output>${ex.reps}</output>
+          <div class="bs-btns"><button data-act="exReps" data-arg="-1" aria-label="${esc(t('common.less'))}">${icon('minus')}</button><button data-act="exReps" data-arg="1" aria-label="${esc(t('common.more'))}">${icon('plus')}</button></div></div>`}
+        <div class="bs"><span class="cap">${esc(t(ex.extraWeight ? 'strength.extraWeightShort' : 'strength.weight'))}</span><input class="bs-input" type="text" inputmode="decimal" id="exWeight" data-input="exWeight" value="${esc(String(ex.weight || 0).replace('.', currentLanguage === 'en' ? '.' : ','))}" aria-label="${esc(t('strength.weight'))}">
           <div class="bs-btns"><button data-act="exWeightStep" data-arg="-2.5" aria-label="${esc(t('common.less'))}">${icon('minus')}</button><button data-act="exWeightStep" data-arg="2.5" aria-label="${esc(t('common.more'))}">${icon('plus')}</button></div></div>`
         : `
         <div class="bs"><span class="cap">${esc(t('exercise.secondsPerSet'))}</span><output>${ex.seconds}</output>
@@ -1701,18 +1750,26 @@ function vSheet(){
       ${strength ? `<div class="seg-row">
         <div class="seg small"><button class="${perSet ? '' : 'on'}" data-act="exPerSet" data-arg="0">${esc(t('strength.modeSame'))}</button><button class="${perSet ? 'on' : ''}" data-act="exPerSet" data-arg="1">${esc(t('strength.modePerSet'))}</button></div>
         <div class="seg small"><button class="${ex.unit !== 'seconds' ? 'on' : ''}" data-act="exUnit" data-arg="reps">${esc(t('strength.unitReps'))}</button><button class="${ex.unit === 'seconds' ? 'on' : ''}" data-act="exUnit" data-arg="seconds">${esc(t('strength.unitSeconds'))}</button></div>
-      </div>` : ''}
+      </div>
+      ${perSet ? '' : `<div class="seg-row"><span class="mini-label">${esc(t('strength.goalLabel'))}</span>
+        <div class="seg small">${['fixed', 'range', 'max'].map(m => `<button class="${goalMode === m ? 'on' : ''}" data-act="exGoal" data-arg="${m}">${esc(t('strength.goal_' + m))}</button>`).join('')}</div></div>`}
+      ${!perSet && goalMode === 'range' ? `<div class="pause-row"><div class="grow"><b>${esc(t('strength.repsTo'))}</b><small>${esc(t('strength.rangeHint'))}</small></div>
+        <div class="stepper"><button data-act="exRepsMax" data-arg="-1" aria-label="${esc(t('common.less'))}">${icon('minus', 16)}</button><output>${ex.repsMax}</output><button data-act="exRepsMax" data-arg="1" aria-label="${esc(t('common.more'))}">${icon('plus', 16)}</button></div></div>` : ''}
+      ${!perSet && goalMode === 'max' ? `<div class="muted small">${esc(t('strength.maxHint'))}</div>` : ''}
+      <div class="chips">${toggle('perSide', t('strength.perSide'))}${toggle('extraWeight', t('strength.extraWeight'))}${toggle('warmupSet', t('strength.warmupSetToggle'))}</div>` : ''}
       ${perSet ? `<div class="per-set">${ex.setPlan.map((p, k) => `
         <div class="per-set-row"><span class="per-set-n">${k + 1}</span>
           <div class="stepper"><button data-act="exPlanReps" data-arg="${k}|-1" aria-label="${esc(t('common.less'))}">${icon('minus', 15)}</button><output>${p.r}</output><button data-act="exPlanReps" data-arg="${k}|1" aria-label="${esc(t('common.more'))}">${icon('plus', 15)}</button></div>
           <div class="stepper"><button data-act="exPlanWeight" data-arg="${k}|-2.5" aria-label="${esc(t('common.less'))}">${icon('minus', 15)}</button><output>${Number(p.w || 0).toLocaleString(currentLanguage)} kg</output><button data-act="exPlanWeight" data-arg="${k}|2.5" aria-label="${esc(t('common.more'))}">${icon('plus', 15)}</button></div>
         </div>`).join('')}</div>` : ''}
       ${lastTime ? `<div class="muted small">${esc(lastTime)}</div>` : ''}
-      ${suggestion ? `<button class="chip small on raise-chip" data-act="exApplySuggestion" data-arg="${suggestion}">${esc(t('strength.raiseTo', {w: fmtKg(suggestion)}))}</button>` : ''}
+      ${suggestion ? `<button class="chip small on raise-chip" data-act="exApplySuggestion" data-arg="${suggestion}">${esc(t(ex.repsMax > ex.reps ? 'strength.raiseToRange' : 'strength.raiseTo', {w: weightLabel(suggestion, ex), r: ex.reps}))}</button>` : ''}
       <div class="pauses">
         ${pauseRow(setPauseLabel, setPauseHint, effectiveSetPause(ex, d), ex.setPauseOverride != null, 'exSetPause', 'exSetPauseDefault')}
         ${!strength && g.last && i < d.exercises.length - 1 ? pauseRow(g.inGroup ? t('group.afterLabel') : t('ex.pauseAfterLabel'), ex.pauseAfterOverride != null ? t('ex.customHint') : t('ex.defaultHint', {s: state.plan.pauseSeconds}), effectivePauseAfter(ex, d), ex.pauseAfterOverride != null, 'exPauseAfter', 'exPauseAfterDefault') : ''}
+        ${strength && g.last && i < d.exercises.length - 1 ? pauseRow(t('strength.blockPauseLabel'), ex.pauseAfterOverride != null ? t('ex.customHint') : t('strength.blockPauseHint'), effectivePauseAfter(ex, d), ex.pauseAfterOverride != null, 'exPauseAfter', 'exPauseAfterDefault') : ''}
       </div>
+      <label class="field"><span>${esc(t('ex.note'))}</span><textarea class="note-input" id="exNote" data-input="exNote" rows="2" placeholder="${esc(t('ex.notePlaceholder'))}">${esc(ex.note || '')}</textarea></label>
       ${ex.muscle !== 'warmup' && ex.muscle !== 'stretch' ? `<button class="btn btn-ghost" data-act="openLibraryForGroup" data-arg="${ex.id}">${icon('link', 18)} ${esc(g.inGroup ? t('group.add') : t('group.addPartner'))}</button>` : ''}
       <div class="tools">
         <button data-act="exMove" data-arg="-1" ${i === 0 ? 'disabled' : ''}>${icon('up', 18)} ${esc(t('ex.earlier'))}</button>
@@ -1744,6 +1801,7 @@ function vSheet(){
       <div class="field"><span>${esc(t('daySheet.type'))}</span>
         <div class="seg small unit-seg"><button class="${dayType(d) === 'interval' ? 'on' : ''}" data-act="setDayType" data-arg="interval">${esc(t('train.typeInterval'))}</button><button class="${dayType(d) === 'strength' ? 'on' : ''}" data-act="setDayType" data-arg="strength">${esc(t('train.typeStrength'))}</button></div>
         <small>${esc(t(dayType(d) === 'strength' ? 'daySheet.strengthHint' : 'daySheet.intervalHint'))}</small></div>
+      <label class="field"><span>${esc(t('daySheet.note'))}</span><textarea class="note-input" id="dayNote" data-input="dayNote" rows="3" placeholder="${esc(t('daySheet.notePlaceholder'))}">${esc(d.note || '')}</textarea></label>
       ${d.exercises.length
         ? `<button class="btn btn-ghost" data-act="openExport" data-arg="${d.id}">${esc(t('export.dayButton'))}</button>`
         : `<button class="btn btn-ghost" data-act="openImport" data-arg="${d.id}">${esc(t('import.title'))}</button>`}
@@ -1751,6 +1809,22 @@ function vSheet(){
         ? `<div class="msg msg-error">${esc(t('day.deleteConfirm', {name: d.name}))}</div>
            <div class="row-btns"><button class="btn btn-ghost" data-act="cancelDeleteDay">${esc(t('common.cancel'))}</button><button class="btn btn-danger" data-act="deleteDay">${esc(t('daySheet.deleteConfirm'))}</button></div>`
         : `<button class="btn btn-ghost danger-text" data-act="askDeleteDay">${icon('trash', 18)} ${esc(t('daySheet.delete'))}</button>`}
+      <button class="btn btn-primary" data-act="closeSheet">${esc(t('common.done'))}</button>`);
+  }
+
+  if(ui.sheet === 'plan'){
+    const notes = state.plan.notes || '';
+    return wrap(`
+      <h2 class="display sheet-title">${esc(t('plan.title'))}</h2>
+      <ul class="list">
+        <li class="list-row"><div class="grow"><b>${esc(t('plan.lightWeek'))}</b><small>${esc(t('plan.lightWeekHint', {n: LIGHT_WEEK_SETS}))}</small></div>
+          <button class="switch ${state.plan.lightWeek ? 'on' : ''}" role="switch" aria-checked="${!!state.plan.lightWeek}" data-act="toggleLightWeek" aria-label="${esc(t('plan.lightWeek'))}"></button></li>
+      </ul>
+      <div class="cap">${esc(t('plan.notes'))}</div>
+      ${ui.notesEdit
+        ? `<textarea class="note-input plan-notes-input" id="planNotes" data-input="planNotes" rows="14" placeholder="${esc(t('plan.notesPlaceholder'))}">${esc(notes)}</textarea>`
+        : notes ? `<div class="plan-notes">${esc(notes)}</div>` : `<div class="muted small">${esc(t('plan.notesEmpty'))}</div>`}
+      <button class="btn btn-ghost" data-act="togglePlanNotes">${esc(t(ui.notesEdit ? 'plan.notesDone' : notes ? 'plan.notesEdit' : 'plan.notesAdd'))}</button>
       <button class="btn btn-primary" data-act="closeSheet">${esc(t('common.done'))}</button>`);
   }
 
@@ -1872,8 +1946,10 @@ function exportExerciseLine(day, ex, i){
   const parts = [];
   if(strength){
     if(ex.setPlan && ex.setPlan.length) parts.push(ex.setPlan.map((p, k) => t('export.perSet', {n: k + 1, what: exportAmount(ex, p.r, p.w || 0)})).join('; '));
-    else parts.push(g.inGroup ? exportAmount(ex, ex.reps, ex.weight || 0) : `${t(ex.sets === 1 ? 'export.set1' : 'export.setsN', {n: ex.sets})}: ${exportAmount(ex, ex.reps, ex.weight || 0)}`);
+    else parts.push(g.inGroup ? exportGoal(ex) : `${t(ex.sets === 1 ? 'export.set1' : 'export.setsN', {n: ex.sets})}: ${exportGoal(ex)}`);
+    if(ex.warmupSet) parts.push(t('export.warmupSet'));
     parts.push(pause > 0 ? t('export.restReco', {time: formatClock(pause)}) : t('export.directThen'));
+    if(g.last && ex.pauseAfterOverride != null && i < day.exercises.length - 1) parts.push(t('export.blockThen', {time: formatClock(effectivePauseAfter(ex, day))}));
   } else if(g.inGroup){
     parts.push(t('export.seconds', {s: ex.seconds}));
     parts.push(g.last ? t('export.roundThen', {s: pause}) : pause > 0 ? t('export.switchThen', {s: pause}) : t('export.directThen'));
@@ -1882,8 +1958,18 @@ function exportExerciseLine(day, ex, i){
     if(ex.sets > 1) parts.push(t('export.restBetween', {s: pause}));
   }
   if(!strength && g.last && i < day.exercises.length - 1) parts.push(t(g.inGroup ? 'export.groupThen' : 'export.then', {s: effectivePauseAfter(ex, day)}));
+  if(ex.note) parts.push(t('export.note', {note: ex.note.replace(/\s*\n\s*/g, ' ')}));
   const tag = g.inGroup ? g.letter + g.pos : String(i + 1);
   return `${g.inGroup ? '  ' : ''}${tag}. ${ex.name || t('exercise.namePlaceholder')} (${t('muscle.' + ex.muscle)}): ${parts.join(', ')}`;
+}
+// Ziel einer Kraftuebung in Worten: feste Zahl, Spanne oder "bis kurz vor dem Versagen", je Seite, mit (Zusatz-)Gewicht.
+function exportGoal(ex){
+  const w = ex.weight || 0;
+  const secs = ex.unit === 'seconds';
+  const base = ex.max ? t('export.max')
+    : ex.repsMax > ex.reps ? t(secs ? 'export.secondsRange' : 'export.repsRange', {from: ex.reps, to: ex.repsMax})
+    : t(secs ? 'export.seconds' : 'export.reps', {s: ex.reps, r: ex.reps});
+  return base + (ex.perSide ? ' ' + t('strength.perSideShort') : '') + (w > 0 ? ' ' + t(ex.extraWeight ? 'export.withExtra' : 'export.with', {w: fmtKg(w)}) : '');
 }
 function planExportText(){
   const lines = [t('export.fileTitle')];
@@ -1894,9 +1980,14 @@ function planExportText(){
   if(onboarding.sessionMinutes) goals.push(`${t('onboarding.sessionMinutes')}: ${onboarding.sessionMinutes}`);
   if(onboarding.constraints) goals.push(`${t('onboarding.constraints')}: ${onboarding.constraints}`);
   if(goals.length) lines.push('', `${t('onboarding.title')}:`, ...goals.map(x => '- ' + x));
+  if(!ui.exportDayId){
+    if(state.plan.lightWeek) lines.push('', t('plan.lightWeekOnText', {n: LIGHT_WEEK_SETS}));
+    if(state.plan.notes) lines.push('', `${t('plan.notes')}:`, state.plan.notes.trim());
+  }
   exportDays().forEach(day => {
     const type = t(dayType(day) === 'strength' ? 'train.typeStrength' : 'train.typeInterval');
     lines.push('', t('export.dayHeading', {name: day.name || t('main.newDayName'), type, time: minutesLabel(dayTotalSeconds(day))}));
+    if(day.note) lines.push(day.note.trim());
     day.exercises.forEach((ex, i) => {
       const g = groupInfo(day, i);
       if(g.inGroup && g.first) lines.push(t('export.groupHeading', {letter: g.letter, n: ex.sets}));
@@ -1933,14 +2024,17 @@ function downloadFile(name, content, type){
 
 /* ---------- JSON-Format (Beschreibung: PLAN_FORMAT.md) ---------- */
 const PLAN_FORMAT_ID = 'intervalinator-plan';
-const PLAN_FORMAT_VERSION = 1;
+const PLAN_FORMAT_VERSION = 2;
 function exportPlanJson(){
   const plan = state.plan;
-  const days = exportDays().map(day => {
+  const list = exportDays();
+  const days = list.map(day => {
     const strength = dayType(day) === 'strength';
     let letterIdx = 0;
     const groupLetters = {};
-    return { name: day.name || '', type: dayType(day), exercises: day.exercises.map(ex => {
+    const out = { name: day.name || '', type: dayType(day) };
+    if(day.note) out.note = day.note;
+    out.exercises = day.exercises.map(ex => {
       const out = { name: ex.name || '', muscle: ex.muscle };
       if(ex.groupId){
         if(!groupLetters[ex.groupId]) groupLetters[ex.groupId] = String.fromCharCode(65 + letterIdx++);
@@ -1950,18 +2044,31 @@ function exportPlanJson(){
       if(strength){
         out.unit = ex.unit === 'seconds' ? 'seconds' : 'reps';
         if(ex.setPlan && ex.setPlan.length) out.setPlan = ex.setPlan.map(p => ({ amount: p.r, weightKg: p.w || 0 }));
-        else { out.amount = ex.reps; out.weightKg = ex.weight || 0; }
+        else {
+          out.amount = ex.reps;
+          if(ex.max) out.max = true;
+          else if(ex.repsMax > ex.reps) out.amountMax = ex.repsMax;
+          out.weightKg = ex.weight || 0;
+        }
+        if(ex.perSide) out.perSide = true;
+        if(ex.extraWeight) out.extraWeight = true;
+        if(ex.warmupSet) out.warmupSet = true;
       } else out.seconds = ex.seconds;
       if(ex.setPauseOverride != null) out.setPauseSeconds = ex.setPauseOverride;
-      if(!strength && ex.pauseAfterOverride != null) out.pauseAfterSeconds = ex.pauseAfterOverride;
+      if(ex.pauseAfterOverride != null && (!strength || groupInfo(day, day.exercises.indexOf(ex)).last)) out.pauseAfterSeconds = ex.pauseAfterOverride;
+      if(ex.note) out.note = ex.note;
       return out;
-    }) };
+    });
+    return out;
   });
-  return JSON.stringify({
+  const file = {
     format: PLAN_FORMAT_ID, version: PLAN_FORMAT_VERSION, exportedAt: new Date().toISOString(),
-    defaults: { setPauseSeconds: plan.setPauseSeconds, exercisePauseSeconds: plan.pauseSeconds, groupSwitchSeconds: plan.groupSwitchSeconds, strengthRestSeconds: plan.strengthRestSeconds },
-    days
-  }, null, 2);
+    defaults: { setPauseSeconds: plan.setPauseSeconds, exercisePauseSeconds: plan.pauseSeconds, groupSwitchSeconds: plan.groupSwitchSeconds, strengthRestSeconds: plan.strengthRestSeconds }
+  };
+  // Die Hinweise gehoeren zum ganzen Plan: nur beim Export aller Tage
+  if(!ui.exportDayId && plan.notes) file.notes = plan.notes;
+  file.days = days;
+  return JSON.stringify(file, null, 2);
 }
 function importNumber(v, min, max, fallback){
   const n = Number(v);
@@ -1977,7 +2084,7 @@ function parsePlanJson(text){
   const days = rawDays.filter(d => d && Array.isArray(d.exercises)).map(d => {
     const type = d.type === 'strength' ? 'strength' : 'interval';
     const ids = {};
-    const day = { id: uid(), name: String(d.name || t('main.newDayName')).slice(0, 80), type, exercises: d.exercises.slice(0, 100).filter(Boolean).map(e => {
+    const day = { id: uid(), name: String(d.name || t('main.newDayName')).slice(0, 80), type, note: typeof d.note === 'string' ? d.note.slice(0, 2000) : '', exercises: d.exercises.slice(0, 100).filter(Boolean).map(e => {
       const muscle = MUSCLE_GROUP_IDS.includes(e.muscle) ? e.muscle : 'other';
       const ex = makeExercise(String(e.name || '').slice(0, 120), muscle, importNumber(e.sets, 1, 20, 3), importNumber(e.seconds, 1, 3600, 30));
       ex.id = uid();
@@ -1991,8 +2098,17 @@ function parsePlanJson(text){
         if(Array.isArray(e.setPlan) && e.setPlan.length){
           ex.setPlan = e.setPlan.slice(0, 20).map(p => ({ r: importNumber(p && p.amount, 1, 600, 10), w: importNumber(p && p.weightKg, 0, 2000, 0) }));
           ex.reps = ex.setPlan[0].r; ex.weight = ex.setPlan[0].w; ex.sets = ex.setPlan.length;
+        } else if(e.max === true){
+          ex.max = true;
+        } else if(e.amountMax != null){
+          const top = importNumber(e.amountMax, 1, 600, null);
+          if(top > ex.reps) ex.repsMax = top;
         }
+        if(e.perSide === true) ex.perSide = true;
+        if(e.extraWeight === true) ex.extraWeight = true;
+        if(e.warmupSet === true) ex.warmupSet = true;
       }
+      if(typeof e.note === 'string' && e.note.trim()) ex.note = e.note.slice(0, 500);
       return ex;
     }) };
     normalizeGroups(day);
@@ -2001,7 +2117,7 @@ function parsePlanJson(text){
   });
   if(!days.length) return { error: t('import.errEmpty') };
   const dflt = data.defaults || {};
-  return { days, defaults: {
+  return { days, notes: typeof data.notes === 'string' ? data.notes.slice(0, 10000) : '', defaults: {
     setPauseSeconds: importNumber(dflt.setPauseSeconds, 0, 600, state.plan.setPauseSeconds),
     pauseSeconds: importNumber(dflt.exercisePauseSeconds, 0, 600, state.plan.pauseSeconds),
     groupSwitchSeconds: importNumber(dflt.groupSwitchSeconds, 0, 600, state.plan.groupSwitchSeconds),
@@ -2023,7 +2139,7 @@ function vImportResult(){
   if(!res) return '';
   if(res.error) return `<div class="msg msg-error" role="alert">${esc(res.error)}</div>`;
   const exCount = res.days.reduce((a, d) => a + d.exercises.length, 0);
-  return `<div class="msg msg-info" role="status">${esc(t('import.found', {days: res.days.length, ex: exCount}))}<br>${esc(res.days.map(d => d.name).join(', '))}</div>
+  return `<div class="msg msg-info" role="status">${esc(t('import.found', {days: res.days.length, ex: exCount}))}<br>${esc(res.days.map(d => d.name).join(', '))}${res.notes ? '<br>' + esc(t('import.withNotes')) : ''}</div>
     <button class="btn btn-primary" data-act="importAdd">${esc(t('import.add'))}</button>
     ${state.plan.days.length === 0 ? '' : ui.importConfirmReplace
       ? `<div class="msg msg-error">${esc(t('import.replaceWarn', {n: state.plan.days.length}))}</div>
@@ -2075,6 +2191,7 @@ function applyStrengthDefaults(ex, my){
   if(ex.weight == null) ex.weight = my && my.weight != null ? my.weight : 0;
   if(ex.unit == null) ex.unit = my && my.unit ? my.unit : (ex.muscle === 'warmup' || ex.muscle === 'stretch' ? 'seconds' : 'reps');
   if(ex.setPlan == null && my && my.setPlan) ex.setPlan = my.setPlan.map(p => ({ r: p.r, w: p.w }));
+  if(my) STRENGTH_EXTRAS.forEach(k => { if(ex[k] == null && my[k] != null) ex[k] = my[k]; });
 }
 function insertExercise(ex, my){
   const d = activeDay();
@@ -2138,6 +2255,9 @@ const ACTIONS = {
   },
   dismissIntro(){ onboardingCardDismissed = true; render(); },
   openDaySheet(){ ui.confirmDeleteDay = false; openSheet('day'); },
+  openPlanSheet(){ ui.notesEdit = false; openSheet('plan'); },
+  togglePlanNotes(){ ui.notesEdit = !ui.notesEdit; rerender(); if(ui.notesEdit){ const box = document.getElementById('planNotes'); if(box) box.focus(); } },
+  toggleLightWeek(){ state.plan.lightWeek = !state.plan.lightWeek; schedulePersist(); rerender(); },
   askDeleteDay(){ ui.confirmDeleteDay = true; rerender(); },
   cancelDeleteDay(){ ui.confirmDeleteDay = false; rerender(); },
   deleteDay(){
@@ -2195,7 +2315,30 @@ const ACTIONS = {
     if(ex.groupId) d.exercises.forEach(e => { if(e.groupId === ex.groupId) e.sets = ex.sets; });
     schedulePersist(); rerender();
   },
-  exReps(v){ const ex = currentExercise(); ex.reps = Math.max(1, Math.min(600, (ex.reps || 0) + Number(v) * (ex.unit === 'seconds' ? 5 : 1))); schedulePersist(); rerender(); },
+  exReps(v){
+    const ex = currentExercise(), step = ex.unit === 'seconds' ? 5 : 1;
+    ex.reps = Math.max(1, Math.min(600, (ex.reps || 0) + Number(v) * step));
+    if(ex.repsMax != null && ex.repsMax <= ex.reps) ex.repsMax = ex.reps + step;   // die Spanne bleibt eine Spanne
+    schedulePersist(); rerender();
+  },
+  exRepsMax(v){
+    const ex = currentExercise(), step = ex.unit === 'seconds' ? 5 : 1;
+    ex.repsMax = Math.max(ex.reps + step, Math.min(600, (ex.repsMax || ex.reps) + Number(v) * step));
+    schedulePersist(); rerender();
+  },
+  // Ziel eines Satzes: feste Zahl, Spanne (z. B. 8-12) oder "max" (bis kurz vor dem Versagen)
+  exGoal(mode){
+    const ex = currentExercise(), step = ex.unit === 'seconds' ? 5 : 1;
+    ex.max = mode === 'max';
+    ex.repsMax = mode === 'range' ? Math.max(ex.reps + step, ex.repsMax || ex.reps + 4 * step) : null;
+    schedulePersist(); rerender();
+  },
+  exToggle(field){
+    if(!['perSide', 'extraWeight', 'warmupSet'].includes(field)) return;
+    const ex = currentExercise();
+    ex[field] = !ex[field];
+    schedulePersist(); rerender();
+  },
   exWeightStep(v){ const ex = currentExercise(); ex.weight = Math.max(0, (ex.weight || 0) + Number(v)); schedulePersist(); rerender(); },
   exUnit(u){ currentExercise().unit = u; schedulePersist(); rerender(); },
   exPerSet(on){
@@ -2354,6 +2497,8 @@ const ACTIONS = {
       keepImportedPauses(day, res.defaults);
       state.plan.days.push(day);
     });
+    // Die Hinweise der Datei nur, wenn der eigene Plan noch keine hat - Bestehendes wird beim Hinzufuegen nie ueberschrieben.
+    if(res.notes && !state.plan.notes) state.plan.notes = res.notes;
     finishImport(res.days, t('import.added', {n: res.days.length}));
   },
   importReplace(){
@@ -2361,6 +2506,8 @@ const ACTIONS = {
     if(!res || !res.days) return;
     Object.assign(state.plan, res.defaults);
     state.plan.days = res.days;
+    state.plan.notes = res.notes || '';
+    state.plan.lightWeek = false;
     finishImport(res.days, t('import.added', {n: res.days.length}));
   },
   openDeleteAccount(){ drafts.deletePw = ''; openSheet('deleteAccount'); },
@@ -2374,7 +2521,10 @@ const INPUTS = {
   email(v){ drafts.email = v; }, password(v){ drafts.password = v; },
   curPw(v){ drafts.curPw = v; }, newPw(v){ drafts.newPw = v; }, deletePw(v){ drafts.deletePw = v; },
   exName(v){ const ex = currentExercise(); if(ex){ ex.name = v; schedulePersist(); } },
+  exNote(v){ const ex = currentExercise(); if(ex){ ex.note = v.slice(0, 500); schedulePersist(); } },
   dayName(v){ const d = activeDay(); if(d){ d.name = v; schedulePersist(); } },
+  dayNote(v){ const d = activeDay(); if(d){ d.note = v.slice(0, 2000); schedulePersist(); } },
+  planNotes(v){ state.plan.notes = v.slice(0, 10000); schedulePersist(); },
   exWeight(v){ const ex = currentExercise(); if(ex){ const n = parseFloat(String(v).replace(',', '.')); ex.weight = isNaN(n) || n < 0 ? 0 : n; schedulePersist(); } },
   importText(v){ ui.importConfirmReplace = false; ui.importResult = v.trim() ? parsePlanJson(v) : null; refreshImportResult(); },
   libQuery(v){ ui.libQuery = v; refreshLibraryList(); },
@@ -2619,15 +2769,26 @@ function srSaved(){
   }catch(e){ return null; }
 }
 const srKey = (ex, set) => `${ex.id}:${set}`;
+// Leichte Woche: hoechstens so viele Saetze pro Uebung.
+const LIGHT_WEEK_SETS = 2;
+function plannedRounds(ex){
+  const sets = Math.max(1, ex.sets || 1);
+  return state.plan.lightWeek ? Math.min(sets, LIGHT_WEEK_SETS) : sets;
+}
+// Ablauf eines Krafttags. Ein Aufwaermsatz (set 0, warm) steht vor den Runden seines Blocks und zaehlt nicht mit.
 function strengthQueue(day){
   const out = [];
   let letterIdx = 0;
   blocksOf(day).forEach(block => {
     const grouped = block.length > 1;
     const letter = grouped ? String.fromCharCode(65 + letterIdx++) : '';
-    const rounds = Math.max(1, day.exercises[block[0]].sets || 1);
+    const rounds = plannedRounds(day.exercises[block[0]]);
+    block.forEach((exIdx, m) => {
+      const ex = day.exercises[exIdx];
+      if(ex.warmupSet) out.push({ ex, exIdx, set: 0, rounds, grouped, warm: true, block, tag: grouped ? letter + (m + 1) : '' });
+    });
     for(let set = 1; set <= rounds; set++){
-      block.forEach((exIdx, m) => out.push({ ex: day.exercises[exIdx], exIdx, set, rounds, grouped, tag: grouped ? letter + (m + 1) : '' }));
+      block.forEach((exIdx, m) => out.push({ ex: day.exercises[exIdx], exIdx, set, rounds, grouped, block, tag: grouped ? letter + (m + 1) : '' }));
     }
   });
   return out;
@@ -2648,14 +2809,25 @@ function srNextAfter(cur){
   return strengthQueue(runDay).find(x => srOpen(x) && !(x.ex.id === cur.ex.id && x.set === cur.set)) || null;
 }
 function srCounts(){
-  const q = strengthQueue(runDay);
+  const q = strengthQueue(runDay).filter(x => !x.warm);
   return { done: q.filter(x => srEntry(x).done).length, closed: q.filter(x => !srOpen(x)).length, total: q.length };
 }
-// Zielwerte eines Satzes: entweder fuer alle Saetze gleich oder einzeln festgelegt (ex.setPlan).
+// Zielwerte eines Satzes: entweder fuer alle Saetze gleich oder einzeln festgelegt (ex.setPlan). Bei einer Spanne oder "max"
+// steht vorab, was man letztes Mal in diesem Satz geschafft hat - eingetragen wird, was man wirklich schafft.
 function strengthTarget(ex, set){
   const plan = ex.setPlan;
-  if(plan && plan.length){ const p = plan[set - 1] || plan[plan.length - 1]; return { r: p.r, w: p.w || 0 }; }
+  if(plan && plan.length){ const p = plan[Math.max(1, set) - 1] || plan[plan.length - 1]; return set === 0 ? warmupTarget(ex, p.r, p.w || 0) : { r: p.r, w: p.w || 0 }; }
+  if(set === 0) return warmupTarget(ex, ex.reps, ex.weight || 0);
+  if(hasGoalRange(ex)){
+    const my = findMyExercise(ex.name);
+    const lastSet = my && my.last && my.last.sets && my.last.sets[set - 1];
+    if(lastSet) return { r: lastSet.r, w: ex.weight || 0 };
+  }
   return { r: ex.reps, w: ex.weight || 0 };
+}
+// Aufwaermsatz: etwa das halbe Gewicht (auf 0,5 kg gerundet), Zusatzgewicht faellt weg.
+function warmupTarget(ex, r, w){
+  return { r: ex.max ? Math.min(r, 5) : r, w: ex.extraWeight ? 0 : Math.round(w) / 2 };
 }
 function syncSetPlan(ex){
   if(!ex.setPlan) return;
@@ -2664,19 +2836,35 @@ function syncSetPlan(ex){
 }
 function strengthUnit(ex){ return ex.unit === 'seconds' ? t('strength.unitSeconds') : t('strength.unitReps'); }
 function fmtKg(w){ return `${Number(w).toLocaleString(currentLanguage)} kg`; }
+// Zusatzgewicht (Rucksack, Weste) bei Uebungen mit dem eigenen Koerpergewicht steht als "+5 kg" da.
+function weightLabel(w, ex){ return (ex && ex.extraWeight ? '+' : '') + fmtKg(w); }
+// Das Ziel eines Satzes: "10", eine Spanne "8–12" oder "max" (bis kurz vor dem Punkt, an dem nichts mehr geht).
+function repsGoal(ex){
+  if(ex.max) return t('strength.max');
+  const s = ex.unit === 'seconds' ? ' s' : '';
+  return ex.repsMax > ex.reps ? `${ex.reps}–${ex.repsMax}${s}` : `${ex.reps}${s}`;
+}
+function hasGoalRange(ex){ return !ex.setPlan && (ex.max || ex.repsMax > ex.reps); }
+function goalText(ex){
+  const reps = ex.max ? repsGoal(ex) : ex.unit === 'seconds' ? repsGoal(ex) : `${repsGoal(ex)} ${t('strength.unitReps')}`;
+  return reps + (ex.perSide ? ' ' + t('strength.perSideShort') : '');
+}
 function setLabel(r, w, ex){
   const amount = ex.unit === 'seconds' ? `${r} s` : `${r}`;
-  return w > 0 ? `${amount} × ${fmtKg(w)}` : amount + (ex.unit === 'seconds' ? '' : ` ${t('strength.unitReps')}`);
+  return w > 0 ? `${amount} × ${weightLabel(w, ex)}` : amount + (ex.unit === 'seconds' ? '' : ` ${t('strength.unitReps')}`);
 }
-// Steigerung: Wurden zuletzt alle Saetze mit der Zielzahl geschafft, die Last leicht erhoehen (rund 2-10 %).
+function weightStep(w){ return w < 20 ? 1 : 2.5; }
+// Steigerung: Wurden zuletzt alle Saetze mit der Zielzahl geschafft - bei einer Spanne mit ihrem oberen Ende -, die Last leicht erhoehen
+// (rund 2-10 %) und bei einer Spanne wieder unten anfangen. Bei "max" bestimmt man selbst, wann Zusatzgewicht dazukommt.
 function strengthSuggestion(ex){
-  if(ex.unit === 'seconds' || ex.setPlan) return null;
+  if(ex.unit === 'seconds' || ex.setPlan || ex.max) return null;
   const my = findMyExercise(ex.name);
   const last = my && my.last;
   if(!last || !last.sets || !last.sets.length) return null;
+  const top = ex.repsMax > ex.reps ? ex.repsMax : ex.reps;
   const maxW = Math.max(...last.sets.map(s => s.w || 0));
-  if(maxW <= 0 || last.sets.length < ex.sets || !last.sets.every(s => s.r >= ex.reps)) return null;
-  const next = maxW + (maxW < 20 ? 1 : 2.5);
+  if(maxW <= 0 || last.sets.length < ex.sets || !last.sets.every(s => s.r >= top)) return null;
+  const next = maxW + weightStep(maxW);
   return next > (ex.weight || 0) ? next : null;
 }
 function lastTimeLabel(ex){
@@ -2729,12 +2917,19 @@ function vStrengthTop(){
     <button class="set-done" data-act="finishStrength">${icon('flag', 28)} ${esc(t('strength.finish'))}</button>`;
   const entry = srEntry(cur), ex = cur.ex;
   const next = srNextAfter(cur);
-  const stepOf = cur.grouped ? t('wheel.roundOf', {set: cur.set, total: cur.rounds}) : t('timer.setOf', {set: cur.set, total: cur.rounds});
-  const nextText = next ? `${next.ex.name || t('exercise.namePlaceholder')} · ${next.grouped ? t('wheel.roundOf', {set: next.set, total: next.rounds}) : t('timer.setOf', {set: next.set, total: next.rounds})}` : t('strength.lastSet');
+  const stepText = x => x.warm ? t('strength.warmupSet') : x.grouped ? t('wheel.roundOf', {set: x.set, total: x.rounds}) : t('timer.setOf', {set: x.set, total: x.rounds});
+  const nextText = next ? `${next.ex.name || t('exercise.namePlaceholder')} · ${stepText(next)}` : t('strength.lastSet');
+  const goal = !cur.warm && (hasGoalRange(ex) || ex.perSide) ? t('strength.goal', {goal: goalText(ex)}) : '';
+  const unit = ex.unit === 'seconds' ? 's' : t('strength.unitReps');
   return times + `
     <div class="str-now">
-      <div class="lab">${esc(stepOf)}${cur.tag ? ' · ' + cur.tag : ''}</div>
+      <div class="lab">${esc(stepText(cur))}${cur.tag ? ' · ' + cur.tag : ''}${goal ? ' · ' + esc(goal) : ''}</div>
       <div class="str-line"><span class="str-name">${esc(ex.name || t('exercise.namePlaceholder'))}</span><span class="str-target">${esc(setLabel(entry.r, entry.w, ex))}</span></div>
+      ${ex.note ? `<div class="str-note">${esc(ex.note)}</div>` : ''}
+      <div class="str-adjust" aria-label="${esc(t('strength.adjustLabel'))}">
+        <div class="stepper"><button data-act="srAdj" data-arg="r|-1" aria-label="${esc(t('common.less'))}">${icon('minus', 15)}</button><output>${entry.r} ${esc(unit)}</output><button data-act="srAdj" data-arg="r|1" aria-label="${esc(t('common.more'))}">${icon('plus', 15)}</button></div>
+        <div class="stepper"><button data-act="srAdj" data-arg="w|-1" aria-label="${esc(t('common.less'))}">${icon('minus', 15)}</button><output>${esc(weightLabel(entry.w || 0, ex))}</output><button data-act="srAdj" data-arg="w|1" aria-label="${esc(t('common.more'))}">${icon('plus', 15)}</button></div>
+      </div>
     </div>
     <button class="set-done" data-act="srCheck">${icon('check', 32)} ${esc(t('strength.done'))}</button>
     <div class="str-next"><b>${esc(t('wheel.next'))}:</b> ${esc(nextText)}</div>`;
@@ -2753,14 +2948,16 @@ function vStrengthCards(){
     const rows = items.map(x => {
       const e = srEntry(x);
       const active = isCur && x.set === cur.set;
-      return `<button class="set-row ${e.done ? 'done' : ''} ${e.skipped ? 'skipped' : ''} ${active ? 'active' : ''}" data-act="srToggleSet" data-arg="${srKey(x.ex, x.set)}" aria-pressed="${e.done}">
-        <span class="set-check">${e.done ? icon('check', 14) : x.set}</span><span class="grow">${esc(setLabel(e.r, e.w, ex))}</span>${e.skipped ? `<small>${esc(t('strength.skipped'))}</small>` : ''}</button>`;
+      return `<button class="set-row ${e.done ? 'done' : ''} ${e.skipped ? 'skipped' : ''} ${active ? 'active' : ''} ${x.warm ? 'warm' : ''}" data-act="srToggleSet" data-arg="${srKey(x.ex, x.set)}" aria-pressed="${e.done}">
+        <span class="set-check">${e.done ? icon('check', 14) : x.warm ? esc(t('strength.warmShort')) : x.set}</span><span class="grow">${esc(setLabel(e.r, e.w, ex))}</span>${e.skipped ? `<small>${esc(t('strength.skipped'))}</small>` : x.warm ? `<small>${esc(t('strength.warmupSet'))}</small>` : ''}</button>`;
     }).join('');
     const pause = effectiveSetPause(ex, runDay);
+    const goal = hasGoalRange(ex) || ex.perSide ? ' · ' + t('strength.goal', {goal: goalText(ex)}) : '';
     return `<article class="wcard ${st} ${g.inGroup ? 'grp' : ''}" data-ex="${i}" ${isCur ? '' : `data-act="srFocus" data-arg="${ex.id}"`}>
       <div class="wtop"><span class="wlabel">${esc(tag + label)}</span><span class="wnum">${i + 1}/${runDay.exercises.length}</span></div>
       <div class="wname">${st === 'done' ? icon('check', 16) : ''}${esc(ex.name || t('exercise.namePlaceholder'))}</div>
-      <div class="wsub"><i style="background:${muscleColor(ex.muscle)}"></i>${esc(t('muscle.' + ex.muscle))} · ${esc(pause > 0 ? t('strength.reco', {time: formatClock(pause)}) : t('group.direct'))}</div>
+      <div class="wsub"><i style="background:${muscleColor(ex.muscle)}"></i>${esc(t('muscle.' + ex.muscle))} · ${esc(pause > 0 ? t('strength.reco', {time: formatClock(pause)}) : t('group.direct'))}${esc(goal)}</div>
+      ${ex.note && !isCur ? `<div class="wnote">${esc(ex.note)}</div>` : ''}
       <div class="set-rows">${rows}</div>
     </article>`;
   }).join('');
@@ -2827,12 +3024,20 @@ function srCloseSet(item, field){
   e.prev = { at: sr.lastCheckAt, goal: sr.restGoal }; // fuer Zurueck: die Zeit laeuft dann vom Satz davor weiter
   sr.undo.push(srKey(item.ex, item.set));
   sr.lastCheckAt = Date.now();
-  sr.restGoal = field === 'done' ? effectiveSetPause(item.ex, runDay) : 0;
+  sr.restGoal = field === 'done' ? restAfter(item) : 0;
   sr.restBeeped = sr.restGoal <= 0;
   if(item.grouped) sr.focus = null;
 }
-function strengthSummary(){
+// Pause nach einem Satz: nach dem Aufwaermsatz kurz, nach dem letzten Satz eines Blocks die Pause bis zum naechsten Block.
+function restAfter(item){
+  if(item.warm) return WARMUP_SET_REST_SECONDS;
   const queue = strengthQueue(runDay);
+  const blockOpen = queue.some(x => !x.warm && item.block.includes(x.exIdx) && srOpen(x));
+  const last = runDay.exercises[item.block[item.block.length - 1]];
+  return blockOpen ? effectiveSetPause(item.ex, runDay) : effectivePauseAfter(last, runDay);
+}
+function strengthSummary(){
+  const queue = strengthQueue(runDay).filter(x => !x.warm);
   const byEx = runDay.exercises.map((ex, i) => {
     const items = queue.filter(x => x.exIdx === i);
     const logs = items.filter(x => srEntry(x).done).map(x => ({ r: srEntry(x).r, w: srEntry(x).w || 0 }));
@@ -2854,6 +3059,11 @@ function rememberStrengthResults(summary){
   runDay.exercises.forEach((ex, i) => {
     const res = summary.allExercises[i];
     if(!res || !res.logs.length) return;
+    // Noch kein Gewicht im Plan (z. B. frisch importiert): das im Training genutzte wird zum Plangewicht.
+    if(!ex.setPlan && !(ex.weight > 0) && ex.unit !== 'seconds'){
+      const used = Math.max(0, ...res.logs.map(l => l.w || 0));
+      if(used > 0) ex.weight = used;
+    }
     const my = rememberExercise(ex);
     if(my) my.last = { date: Date.now(), sets: res.logs };
   });
@@ -2918,6 +3128,24 @@ Object.assign(ACTIONS, {
   discardStrength(){ srClearSaved(); render(); },
   srCheck(){ const cur = srCurrent(); if(!cur) return; srCloseSet(cur, 'done'); beep(660, 90, 0.3); srAfterChange(); },
   srSkip(){ const cur = srCurrent(); if(!cur) return; srCloseSet(cur, 'skipped'); srAfterChange(); },
+  // Was man im aktuellen Satz wirklich schafft: Wiederholungen bzw. Sekunden und Gewicht vor dem Abhaken anpassen.
+  // Ein geaendertes Gewicht gilt auch fuer die folgenden offenen Saetze der Uebung, die noch das alte hatten.
+  srAdj(arg){
+    const cur = srCurrent();
+    if(!cur) return;
+    const [field, dir] = arg.split('|'), d = Number(dir), e = srEntry(cur);
+    if(field === 'r'){
+      e.r = Math.max(0, Math.min(600, (e.r || 0) + d * (cur.ex.unit === 'seconds' ? 5 : 1)));
+    } else {
+      const old = e.w || 0;
+      const w = Math.max(0, Math.round((old + d * weightStep(d > 0 ? old : Math.max(0, old - 0.01))) * 4) / 4);
+      e.w = w;
+      if(!cur.warm) strengthQueue(runDay).forEach(x => {
+        if(x.ex.id === cur.ex.id && !x.warm && x.set > cur.set && srOpen(x) && (srEntry(x).w || 0) === old) srEntry(x).w = w;
+      });
+    }
+    srSave(); render();
+  },
   srUndo(){
     const key = sr.undo.pop();
     if(!key) return;

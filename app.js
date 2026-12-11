@@ -786,7 +786,7 @@ function onPageVisible(){
   if(document.visibilityState !== 'visible') return;
   audioClockCheck = null;
   tryResumeAudio();
-  if((state.running || sr) && !wakeLockSentinel) requestWakeLock();
+  if((state.running || (sr && !sr.pausedAt)) && !wakeLockSentinel) requestWakeLock();
   if(sr) updateStrengthDOM();
   // Sofort aufholen statt auf den naechsten (evtl. verzoegerten) Intervall-Tick zu warten,
   // damit der Timer nach Hintergrund/Sperre nicht "eingefroren" wirkt.
@@ -1051,8 +1051,17 @@ function sessionDate(s){
   if(s.finishedAt.toDate) return s.finishedAt.toDate();
   return s.finishedAt instanceof Date ? s.finishedAt : null;
 }
+// Was als Training zaehlt: abgeschlossen (mindestens drei Viertel) oder mindestens 10 Minuten trainiert.
+const MIN_SESSION_SECONDS = 10 * 60;
+function sessionCounts(s){ return !!s.completed || (s.elapsedSeconds || 0) >= MIN_SESSION_SECONDS; }
+// Anteil des geplanten Trainings (1 = alles). Aeltere Eintraege ohne Anteil gelten als vollstaendig.
+function sessionFraction(s){
+  if(s.completionFraction == null) return 1;
+  return s.completionFraction >= 0.999 ? 1 : Math.max(0, s.completionFraction);
+}
+function sessionPercent(s){ return Math.min(99, Math.round(sessionFraction(s) * 100)); }
 function completedSessions(){
-  return (historySessions || []).filter(s => s.completed && sessionDate(s)).sort((a, b) => sessionDate(b) - sessionDate(a));
+  return (historySessions || []).filter(s => sessionCounts(s) && sessionDate(s)).sort((a, b) => sessionDate(b) - sessionDate(a));
 }
 // Rotation: dran ist der Tag nach dem zuletzt abgeschlossenen (Sessions speichern nur den Tagesnamen).
 function dueDay(){
@@ -1194,8 +1203,8 @@ function vTrain(){
   <div class="screen">
     ${resume ? `
       <div class="hint-card">
-        <b>${esc(t('strength.resumeTitle', {name: resume.day.name}))}</b>
-        <p>${esc(t('strength.resumeText', {time: formatClock((Date.now() - resume.saved.startedAt) / 1000)}))}</p>
+        <b>${esc(t(resume.saved.pausedAt ? 'strength.pausedTitle' : 'strength.resumeTitle', {name: resume.day.name}))}</b>
+        <p>${esc(resume.saved.pausedAt ? t('strength.pausedText', {time: formatClock(srElapsedMs(resume.saved) / 1000)}) : t('strength.resumeText', {time: formatClock((Date.now() - resume.saved.startedAt) / 1000)}))}</p>
         <div class="row-btns"><button class="btn btn-small btn-ghost" data-act="discardStrength">${esc(t('strength.discard'))}</button><button class="btn btn-small btn-primary" data-act="resumeStrength">${esc(t('strength.resume'))}</button></div>
       </div>` : ''}
     ${!onboarding.completed && !onboardingCardDismissed ? `
@@ -1237,10 +1246,13 @@ function vRecentStrip(active){
     const to = new Date(from); to.setDate(to.getDate() + 1);
     const that = done.filter(s => sessionDate(s) >= from && sessionDate(s) < to).reverse();   // in der Reihenfolge des Tages
     const day = that.length ? state.plan.days.find(d => d.name === that[0].dayName) : null;
-    const names = that.map(s => s.dayName || '');
+    const names = that.map(s => (s.dayName || '') + (sessionFraction(s) < 1 ? ` (${t('stats.partial', {p: sessionPercent(s)})})` : ''));
+    // Nicht komplett geschafft: ein schmaler Balken unter dem Namen zeigt, wie viel davon.
+    const best = that.reduce((a, s) => sessionFraction(s) > sessionFraction(a) ? s : a, that[0]);
+    const part = best && sessionFraction(best) < 1 ? `<i class="part" aria-hidden="true"><i style="width:${sessionPercent(best)}%"></i></i>` : '';
     const label = from.toLocaleDateString(currentLanguage, {weekday: 'long'}) + ': ' + (names.length ? names.join(', ') : t('recent.none'));
-    cells.push(`<button class="wday ${k === 0 ? 'today' : ''} ${that.length ? '' : 'rest'} ${day && active && day.id === active.id ? 'on' : ''}" ${day ? `data-act="pickDay" data-arg="${day.id}"` : 'tabindex="-1"'} aria-label="${esc(label)}">
-      <span>${esc(k === 0 ? t('rel.today') : from.toLocaleDateString(currentLanguage, {weekday: 'short'}))}</span><b>${esc(that.length ? dayShort(that[0].dayName) + (that.length > 1 ? ` +${that.length - 1}` : '') : '–')}</b></button>`);
+    cells.push(`<button class="wday ${k === 0 ? 'today' : ''} ${that.length ? '' : 'rest'} ${part ? 'partial' : ''} ${day && active && day.id === active.id ? 'on' : ''}" ${day ? `data-act="pickDay" data-arg="${day.id}"` : 'tabindex="-1"'} aria-label="${esc(label)}">
+      <span>${esc(k === 0 ? t('rel.today') : from.toLocaleDateString(currentLanguage, {weekday: 'short'}))}</span><b>${esc(that.length ? dayShort(that[0].dayName) + (that.length > 1 ? ` +${that.length - 1}` : '') : '–')}</b>${part}</button>`);
   }
   return `<div class="week-strip" aria-label="${esc(t('recent.label', {n: RECENT_DAYS}))}">${cells.join('')}</div>`;
 }
@@ -1334,7 +1346,7 @@ function vHistory(){
     <div class="cap">${esc(t('stats.recent'))}</div>
     ${done.length ? `<ul class="list">${done.slice(0, 12).map(s => {
       const d = sessionDate(s);
-      return `<li class="list-row"><div class="grow"><b>${esc(s.dayName || '')}</b><small>${esc(d.toLocaleDateString(currentLanguage, {weekday:'long', day:'numeric', month:'numeric'}))}${s.type === 'strength' ? ' · ' + esc(t('train.typeStrength')) + (s.volumeKg ? ' · ' + Math.round(s.volumeKg).toLocaleString(currentLanguage) + ' kg' : '') : ''}</small></div>
+      return `<li class="list-row"><div class="grow"><b>${esc(s.dayName || '')}</b><small>${esc(d.toLocaleDateString(currentLanguage, {weekday:'long', day:'numeric', month:'numeric'}))}${s.type === 'strength' ? ' · ' + esc(t('train.typeStrength')) + (s.volumeKg ? ' · ' + Math.round(s.volumeKg).toLocaleString(currentLanguage) + ' kg' : '') : ''}${sessionFraction(s) < 1 ? ' · ' + esc(t('stats.partial', {p: sessionPercent(s)})) : ''}</small></div>
         <span class="num">${esc(minutesLabel(s.elapsedSeconds || 0))}</span></li>`; }).join('')}</ul>`
       : `<div class="muted pad">${esc(t('history.empty'))}</div>`}
   </div>`;
@@ -1834,6 +1846,7 @@ function vSheet(){
       <h2 class="display sheet-title">${esc(t('stop.title'))}</h2>
       <p class="muted">${esc(t('stop.text', {done: c.done, total: c.total}))}</p>
       <button class="btn btn-primary" data-act="closeSheet">${esc(t('stop.continue'))}</button>
+      <button class="btn btn-ghost" data-act="pauseLeave">${esc(t('strength.pauseLeave'))}</button>
       <button class="btn btn-ghost" data-act="stopStrength">${esc(t('stop.end'))}</button>
       <button class="btn btn-ghost danger-text" data-act="discardRunningStrength">${esc(t('strength.discardRunning'))}</button>`);
   }
@@ -2747,6 +2760,7 @@ function finishTimer(){ finishFanfare(); endRun(computeSessionSummary(true)); }
 let sr = null; // laufendes Krafttraining: { dayId, startedAt, sets:{key:{r,w,done,skipped}}, lastCheckAt, restGoal, restBeeped, undo:[], focus }
 let srTicker = null;
 const SR_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+const SR_MAX_PAUSED_MS = 7 * 24 * 60 * 60 * 1000; // ein pausiertes Training bleibt eine Woche liegen
 
 function srStorageKey(){ return authUser ? `intervalinator-strength-${authUser.uid}` : null; }
 function srSave(){
@@ -2757,13 +2771,33 @@ function srClearSaved(){
   const key = srStorageKey();
   if(key){ try{ localStorage.removeItem(key); }catch(e){} }
 }
+/* Pausieren: Trainingszeit und Satzpause stehen still (pausedAt). Beim Weitermachen rueckt der letzte Satz um die Dauer der
+   Unterbrechung nach (auch die fuer "Zurueck" gemerkten Zeiten); pausedMs zaehlt, was von der Trainingszeit abgeht. */
+function srNow(s){ return s.pausedAt || Date.now(); }
+function srElapsedMs(s){ return Math.max(0, srNow(s) - s.startedAt - (s.pausedMs || 0)); }
+function srPause(){
+  if(!sr || sr.pausedAt) return;
+  sr.pausedAt = Date.now();
+  releaseWakeLock();
+  srSave();
+}
+function srResume(){
+  if(!sr || !sr.pausedAt) return;
+  const gap = Math.max(0, Date.now() - sr.pausedAt);
+  sr.pausedMs = (sr.pausedMs || 0) + gap;
+  sr.pausedAt = null;
+  if(sr.lastCheckAt) sr.lastCheckAt += gap;
+  Object.values(sr.sets).forEach(e => { if(e.prev && e.prev.at) e.prev.at += gap; });
+  requestWakeLock();
+  srSave();
+}
 // Ein unterbrochenes Training (Seite neu geladen, App beendet), das noch fortgesetzt werden kann.
 function srSaved(){
   const key = srStorageKey();
   if(!key) return null;
   try{
     const saved = JSON.parse(localStorage.getItem(key));
-    if(!saved || Date.now() - saved.startedAt > SR_MAX_AGE_MS) return null;
+    if(!saved || srElapsedMs(saved) > SR_MAX_AGE_MS || Date.now() - saved.startedAt > SR_MAX_PAUSED_MS) return null;
     const day = state.plan.days.find(d => d.id === saved.dayId);
     return day ? { saved, day } : null;
   }catch(e){ return null; }
@@ -2880,6 +2914,7 @@ function startStrength(day, saved){
   runDay = day;
   if(saved){
     sr = saved;
+    srResume();
     // Falls der Plan inzwischen geaendert wurde: fehlende Saetze ergaenzen.
     strengthQueue(day).forEach(x => { const k = srKey(x.ex, x.set); if(!sr.sets[k]) sr.sets[k] = Object.assign(strengthTarget(x.ex, x.set), { done: false, skipped: false }); });
   } else {
@@ -2917,6 +2952,10 @@ function vStrengthTop(){
     <button class="set-done" data-act="finishStrength">${icon('flag', 28)} ${esc(t('strength.finish'))}</button>`;
   const entry = srEntry(cur), ex = cur.ex;
   const next = srNextAfter(cur);
+  if(sr.pausedAt) return times + `
+    <div class="str-now"><div class="lab">${esc(t('strength.pausedLabel'))}</div><div class="str-line"><span class="str-name">${esc(ex.name || t('exercise.namePlaceholder'))}</span></div></div>
+    <button class="set-done" data-act="srTogglePause">${icon('play', 32)} ${esc(t('strength.resume'))}</button>
+    <button class="btn btn-ghost" data-act="pauseLeave">${esc(t('strength.pauseLeave'))}</button>`;
   const stepText = x => x.warm ? t('strength.warmupSet') : x.grouped ? t('wheel.roundOf', {set: x.set, total: x.rounds}) : t('timer.setOf', {set: x.set, total: x.rounds});
   const nextText = next ? `${next.ex.name || t('exercise.namePlaceholder')} · ${stepText(next)}` : t('strength.lastSet');
   const goal = !cur.warm && (hasGoalRange(ex) || ex.perSide) ? t('strength.goal', {goal: goalText(ex)}) : '';
@@ -2975,11 +3014,13 @@ function renderStrength(app){
     <button class="icon-btn" data-act="askStopStrength" aria-label="${esc(t('timer.cancelBtn'))}">${icon('close')}</button>
     <h1 class="display center small">${esc(runDay.name)}</h1>
     <span class="step-count">${counts.closed}/${counts.total}</span>`;
+  run.classList.toggle('is-paused', !!sr.pausedAt);
   run.querySelector('[data-slot=top]').innerHTML = vStrengthTop();
   const cur = srCurrent();
   run.querySelector('[data-slot=ctl]').innerHTML = `
-    <button data-act="srUndo" ${sr.undo.length ? '' : 'disabled'}>${icon('prev', 18)} ${esc(t('strength.undoShort'))}</button>
-    <button data-act="srSkip" ${cur ? '' : 'disabled'}>${esc(t('strength.skipShort'))} ${icon('skip', 18)}</button>`;
+    <button data-act="srUndo" ${sr.undo.length && !sr.pausedAt ? '' : 'disabled'}>${icon('prev', 18)} ${esc(t('strength.undoShort'))}</button>
+    <button data-act="srTogglePause" ${cur ? '' : 'disabled'}>${icon(sr.pausedAt ? 'play' : 'pause', 18)} ${esc(t(sr.pausedAt ? 'strength.resumeShort' : 'strength.pauseShort'))}</button>
+    <button data-act="srSkip" ${cur && !sr.pausedAt ? '' : 'disabled'}>${esc(t('strength.skipShort'))} ${icon('skip', 18)}</button>`;
   const w = document.getElementById('runWheel');
   const keep = w.scrollTop;
   w.innerHTML = vStrengthCards();
@@ -2994,7 +3035,7 @@ function updateStrengthDOM(){
   if(!sr || state.screen !== 'strength') return;
   const el = document.getElementById('srElapsed');
   if(!el) return;
-  el.textContent = formatClock((Date.now() - sr.startedAt) / 1000);
+  el.textContent = formatClock(srElapsedMs(sr) / 1000);
   const box = document.getElementById('srRestBox');
   const val = document.getElementById('srRest');
   const reco = document.getElementById('srReco');
@@ -3004,14 +3045,14 @@ function updateStrengthDOM(){
     reco.textContent = '';
     return;
   }
-  const rest = (Date.now() - sr.lastCheckAt) / 1000;
+  const rest = (srNow(sr) - sr.lastCheckAt) / 1000;
   val.textContent = formatClock(rest);
   const reached = sr.restGoal > 0 && rest >= sr.restGoal;
   box.classList.toggle('ready', reached);
   // Die Pause ist nur eine Empfehlung: Es laeuft einfach weiter, beim Erreichen kommt ein leiser Hinweis.
   reco.textContent = sr.restGoal <= 0 ? t('strength.recoDirect')
     : t(reached ? 'strength.recoReached' : 'strength.reco', {time: formatClock(sr.restGoal)});
-  if(reached && !sr.restBeeped){
+  if(reached && !sr.restBeeped && !sr.pausedAt){
     sr.restBeeped = true;
     beep(880, 180, 0.25);
     if(navigator.vibrate) navigator.vibrate(100);
@@ -3019,6 +3060,7 @@ function updateStrengthDOM(){
 }
 function srAfterChange(){ srSave(); wheel.follow = true; render(); }
 function srCloseSet(item, field){
+  srResume(); // ein abgehakter Satz heisst: es geht weiter
   const e = srEntry(item);
   e[field] = true;
   e.prev = { at: sr.lastCheckAt, goal: sr.restGoal }; // fuer Zurueck: die Zeit laeuft dann vom Satz davor weiter
@@ -3046,7 +3088,7 @@ function strengthSummary(){
   });
   const counts = srCounts();
   const fraction = counts.total ? counts.done / counts.total : 0;
-  const elapsed = Math.round((Date.now() - sr.startedAt) / 1000);
+  const elapsed = Math.round(srElapsedMs(sr) / 1000);
   return {
     type: 'strength', dayName: runDay.name,
     exercises: byEx.filter(e => e.reachedSets > 0), allExercises: byEx,
@@ -3126,6 +3168,19 @@ function vFinishedStrength(){
 Object.assign(ACTIONS, {
   resumeStrength(){ const s = srSaved(); if(s) startStrength(s.day, s.saved); },
   discardStrength(){ srClearSaved(); render(); },
+  srTogglePause(){
+    if(!sr) return;
+    if(sr.pausedAt) srResume(); else srPause();
+    render();
+  },
+  // Pausiert zurueck zur Uebersicht: Der Stand bleibt gespeichert, dort geht es ueber "Fortsetzen" weiter.
+  pauseLeave(){
+    if(!sr) return;
+    srPause();
+    clearInterval(srTicker);
+    sr = null; ui.sheet = null; state.screen = 'main'; ui.tab = 'train';
+    render();
+  },
   srCheck(){ const cur = srCurrent(); if(!cur) return; srCloseSet(cur, 'done'); beep(660, 90, 0.3); srAfterChange(); },
   srSkip(){ const cur = srCurrent(); if(!cur) return; srCloseSet(cur, 'skipped'); srAfterChange(); },
   // Was man im aktuellen Satz wirklich schafft: Wiederholungen bzw. Sekunden und Gewicht vor dem Abhaken anpassen.

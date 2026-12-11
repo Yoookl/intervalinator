@@ -472,5 +472,12 @@
   "export.note": "note: {note}",
   "import.withNotes": "With notes on the plan.",
   "recent.label": "The last {n} days",
-  "recent.none": "no training"
+  "recent.none": "no training",
+  "strength.pauseShort": "Pause",
+  "strength.resumeShort": "Resume",
+  "strength.pausedLabel": "Workout paused",
+  "strength.pauseLeave": "Continue later",
+  "strength.pausedTitle": "{name} is paused",
+  "strength.pausedText": "After {time} min of training. Your progress is saved.",
+  "stats.partial": "partial, {p}%"
 }
